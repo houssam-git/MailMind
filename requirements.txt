@@ -1,0 +1,8 @@
+imapclient
+langgraph
+langchain-core
+langchain-groq
+python-dotenv
+streamlit
+pandas
+cryptography
