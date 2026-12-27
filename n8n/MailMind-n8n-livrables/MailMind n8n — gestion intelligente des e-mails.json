@@ -1,0 +1,548 @@
+{
+  "name": "MailMind n8n — gestion intelligente des e-mails",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "in:inbox -from:me"
+        },
+        "options": {}
+      },
+      "id": "36a4d984-e83c-4b38-947d-adc7fe0ea275",
+      "name": "Gmail Trigger (nouvel e-mail)",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        304
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "W97ujk38R0hyPV68",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// ===== VARIABLES À PERSONNALISER =====\nconst SIGNATURE = 'Houssam';\nconst LISTE_NOIRE = ['temu.com', 'shein.com', 'aliexpress.com', 'wish.com', 'jumia.ma'];\nconst LISTE_BLANCHE = ['gmail.com'];          // domaines jamais supprimés\n// =====================================\n\nconst e = $json;\nconst brut = (e.from?.value?.[0]?.address || e.From || '').toLowerCase();\nconst expediteur = brut.includes('<') ? brut.split('<')[1].replace('>', '').trim() : brut.trim();\nconst nom = e.from?.value?.[0]?.name || '';\nconst domaine = expediteur.split('@').pop();\nconst correspond = (liste) => liste.some(d => domaine === d || domaine.endsWith('.' + d));\nconst protege = correspond(LISTE_BLANCHE);\n\n// Règle rapide : liste noire → classé sans appeler le LLM\nlet classification = null;\nif (!protege && correspond(LISTE_NOIRE)) {\n  classification = { categorie: 'Promo', priorite: 'basse', besoin_reponse: false,\n                     confiance: 1, raison: `Domaine en liste noire (${domaine})`, source: 'regle' };\n}\n\nreturn { json: {\n  id: e.id, threadId: e.threadId, expediteur, nom, domaine, protege,\n  objet: e.subject || e.Subject || '',\n  corps: (e.text || e.snippet || '').replace(/\\s+/g, ' ').slice(0, 1500),\n  signature: SIGNATURE,\n  classification,\n}};"
+      },
+      "id": "2cf65225-b180-4625-9661-2fbf032f8983",
+      "name": "Règles (listes noire et blanche)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "018d5d96-86ee-4b8b-873d-3eee18c125be",
+              "leftValue": "={{ $json.classification }}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "b5dfb399-6560-4d5a-b13b-a86a53a75dbb",
+      "name": "Classé par règle ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Tu es un assistant expert qui classe des e-mails.\nCatégories possibles : Important, Etudes, Personnel, Factures, Newsletter, Promo, Spam, Autre.\nRéponds UNIQUEMENT avec un JSON de cette forme :\n{\"categorie\": \"...\", \"priorite\": \"haute|moyenne|basse\", \"besoin_reponse\": true, \"confiance\": 0.95, \"raison\": \"courte explication\"}\nRègles :\n- besoin_reponse = true seulement si une vraie personne attend une réponse (question, demande, invitation).\n- Les e-mails automatiques (notifications, alertes, publicités) n'ont jamais besoin de réponse.\n- Promo = publicité commerciale. Newsletter = contenu d'information régulier.\n- confiance = ta certitude entre 0 et 1.\n\nDe : {{ $json.nom }} <{{ $json.expediteur }}>\nObjet : {{ $json.objet }}\n\n{{ $json.corps }}"
+      },
+      "id": "9af83ffb-4220-4a45-81d7-86663b7cdea8",
+      "name": "Agent Classificateur (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-20b",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "f4d84978-93d7-42f4-b66b-986443d59648",
+      "name": "Groq GPT-OSS 20B",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        720,
+        624
+      ],
+      "credentials": {
+        "groqApi": {
+          "id": "5EiPDlJnsWkHfr1l",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const mail = $('Règles (listes noire et blanche)').item.json;\nconst CATEGORIES = ['Important', 'Etudes', 'Personnel', 'Factures', 'Newsletter', 'Promo', 'Spam', 'Autre'];\nlet r = {};\ntry { r = JSON.parse(($json.text || '').match(/\\{[\\s\\S]*\\}/)[0]); } catch (err) { r = {}; }\n\nlet besoin = r.besoin_reponse === true;\nif (/no-?reply/.test(mail.expediteur)) besoin = false;\n\nreturn { json: { ...mail, classification: {\n  categorie: CATEGORIES.includes(r.categorie) ? r.categorie : 'Autre',\n  priorite: r.priorite || 'moyenne',\n  besoin_reponse: besoin,\n  confiance: Number(r.confiance) || 0,\n  raison: r.raison || 'Réponse du LLM illisible',\n  source: 'llm',\n}}};"
+      },
+      "id": "fa1e6a30-baa0-49c6-82c9-f88648aefd98",
+      "name": "Analyser la classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Agent Nettoyeur + routage\nconst SEUIL_CONFIANCE = 0.9;\nconst m = $json, c = m.classification;\nlet action = 'libelle';\nif (['Promo', 'Spam'].includes(c.categorie) && !m.protege) {\n  action = c.confiance >= SEUIL_CONFIANCE ? 'corbeille' : 'a_verifier';\n} else if (c.besoin_reponse) {\n  action = 'brouillon';\n}\nreturn { json: { ...m, action } };"
+      },
+      "id": "03562f8a-88e0-40a4-8d9a-91e8857431c7",
+      "name": "Agent Nettoyeur (décision)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "a41347c2-a7c7-47ef-9708-5fe159b2d8e8",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "corbeille",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Corbeille"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cb72db63-cf30-4754-8597-964ca92aa91d",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "a_verifier",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "À vérifier"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "5e91450a-e304-4af6-ae39-fc4adf84455f",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "brouillon",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Brouillon"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "2edbe1f1-ae30-40c2-abcb-a03a0e776071",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "libelle",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Libellé"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ba222ba3-3632-420b-bcf3-d6d4fef1b36f",
+      "name": "Orchestrateur (routage)",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1488,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/messages/{{ $json.id }}/trash",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {}
+      },
+      "id": "a9d66e23-fdd9-4e7e-9d4c-7a7e75e97d50",
+      "name": "Gmail : mettre à la corbeille",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "W97ujk38R0hyPV68",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.id }}",
+        "labelIds": [
+          "Label_2231356927468602229"
+        ]
+      },
+      "id": "3498bc0c-a193-4f4c-8d21-da1bd6c5b943",
+      "name": "Gmail : libellé À vérifier",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1760,
+        208
+      ],
+      "webhookId": "c0337b1a-9575-4528-8bca-142b25359f35",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "W97ujk38R0hyPV68",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Tu es l'assistant personnel de {{ $json.signature }}. Rédige une réponse à cet e-mail.\nRègles :\n- Réponds dans la MÊME LANGUE que l'e-mail reçu (français, arabe, darija, anglais...).\n- Ton formel (vouvoiement) pour un professeur, une administration ou une entreprise ; amical (tutoiement) pour un ami ou la famille.\n- Sois bref, poli et naturel.\n- N'invente JAMAIS d'informations (dates, montants, disponibilités).\n- N'accepte et ne refuse JAMAIS une invitation ou une demande à la place de l'utilisateur : écris [À COMPLÉTER : oui/non].\n- Commence par une salutation, termine par la signature {{ $json.signature }}.\nÉcris UNIQUEMENT le texte de la réponse.\n\nE-mail reçu de : {{ $json.nom }} <{{ $json.expediteur }}>\nObjet : {{ $json.objet }}\n\n{{ $json.corps }}"
+      },
+      "id": "826944a6-1cbe-40a6-a8d3-a20acb173da2",
+      "name": "Agent Rédacteur (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "id": "7d690958-591a-45e8-8bdc-3348bebcb892",
+      "name": "Groq GPT-OSS 120B",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        608
+      ],
+      "credentials": {
+        "groqApi": {
+          "id": "5EiPDlJnsWkHfr1l",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "=Re: {{ $('Agent Nettoyeur (décision)').item.json.objet }}",
+        "message": "={{ $json.text }}",
+        "options": {
+          "threadId": "={{ $('Agent Nettoyeur (décision)').item.json.threadId }}",
+          "sendTo": "={{ $('Agent Nettoyeur (décision)').item.json.expediteur }}"
+        }
+      },
+      "id": "418125cb-59ec-484f-ad01-79d1b9b465e6",
+      "name": "Gmail : créer le brouillon",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2048,
+        400
+      ],
+      "webhookId": "85ed8913-759d-4d88-9e75-9f143f2bb108",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "W97ujk38R0hyPV68",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.id }}",
+        "labelIds": [
+          "Label_3285029369687857519"
+        ]
+      },
+      "id": "45576d8b-dda2-4334-8bac-fb648c3542eb",
+      "name": "Gmail : libellé Traité",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1760,
+        800
+      ],
+      "webhookId": "74566501-39e1-4981-8d04-db70772a78c2",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "W97ujk38R0hyPV68",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger (nouvel e-mail)": {
+      "main": [
+        [
+          {
+            "node": "Règles (listes noire et blanche)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Règles (listes noire et blanche)": {
+      "main": [
+        [
+          {
+            "node": "Classé par règle ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classé par règle ?": {
+      "main": [
+        [
+          {
+            "node": "Agent Nettoyeur (décision)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent Classificateur (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent Classificateur (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Analyser la classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq GPT-OSS 20B": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent Classificateur (LLM)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyser la classification": {
+      "main": [
+        [
+          {
+            "node": "Agent Nettoyeur (décision)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent Nettoyeur (décision)": {
+      "main": [
+        [
+          {
+            "node": "Orchestrateur (routage)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Orchestrateur (routage)": {
+      "main": [
+        [
+          {
+            "node": "Gmail : mettre à la corbeille",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail : libellé À vérifier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent Rédacteur (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail : libellé Traité",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent Rédacteur (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Gmail : créer le brouillon",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq GPT-OSS 120B": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent Rédacteur (LLM)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "973f7cc7-3230-4d3d-acb4-97f8ff801bb3",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "38ed4ceebe610928bf0d32cad1b3e973546296d97124fbf2e83870a762b32468"
+  },
+  "nodeGroups": [],
+  "id": "BBA77jMEz34Oncg1",
+  "tags": []
+}
